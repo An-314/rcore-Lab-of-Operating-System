@@ -88,6 +88,35 @@ impl MemorySet {
         }
         self.areas.push(map_area);
     }
+
+    /// Check if a virtual page number is mapped.
+    pub fn is_mapped_vpn(&self, vpn: VirtPageNum) -> bool {
+        self.page_table
+            .translate(vpn)
+            .map(|pte| pte.is_valid())
+            .unwrap_or(false)
+    }
+
+    ///  Check if a range of virtual addresses are all mapped.
+    pub fn range_mapped(&self, start: VirtAddr, end: VirtAddr) -> bool {
+        let svpn = start.floor();
+        let evpn = end.floor();
+        for vpn_num in svpn.0..evpn.0 {
+            if !self.is_mapped_vpn(VirtPageNum(vpn_num)) {
+                return false;
+            }
+        }
+        true
+    }
+    /// Unmap a range of virtual addresses.
+    pub fn unmap_framed_area(&mut self, start_va: VirtAddr, end_va: VirtAddr) {
+        let start_vpn = start_va.floor();
+        let end_vpn = end_va.floor();
+        for vpn in start_vpn.0..end_vpn.0 {
+            self.page_table.unmap(VirtPageNum(vpn));
+        }
+    }
+
     /// Mention that trampoline is not collected by areas.
     fn map_trampoline(&mut self) {
         self.page_table.map(

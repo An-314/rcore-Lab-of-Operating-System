@@ -23,3 +23,10 @@ pub const CLOCK_FREQ: usize = 12500000;
 pub const MEMORY_END: usize = 0x88000000;
 /// The base address of control registers in Virtio_Block device
 pub const MMIO: &[(usize, usize)] = &[(0x10001000, 0x1000)];
+
+/// a big stride for stride scheduling
+pub const BIG_STRIDE: isize = 1 << 20; // 1,048,576
+/// default priority for a task
+pub const DEFAULT_PRIO: isize = 16;
+/// minimum priority for a task
+pub const MIN_PRIO: isize = 2;

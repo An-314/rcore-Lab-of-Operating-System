@@ -1,7 +1,7 @@
 //! Types related to task management & Functions for completely changing TCB
 use super::TaskContext;
 use super::{kstack_alloc, pid_alloc, KernelStack, PidHandle};
-use crate::config::TRAP_CONTEXT_BASE;
+use crate::config::{BIG_STRIDE, MIN_PRIO, TRAP_CONTEXT_BASE};
 use crate::fs::{File, Stdin, Stdout};
 use crate::mm::{MemorySet, PhysPageNum, VirtAddr, KERNEL_SPACE};
 use crate::sync::UPSafeCell;
@@ -71,6 +71,16 @@ pub struct TaskControlBlockInner {
 
     /// Program break
     pub program_brk: usize,
+
+    /// Stride scheduling fields.
+    /// stride for stride scheduling
+    pub stride: isize,
+
+    /// priority for stride scheduling
+    pub priority: isize,
+
+    /// pass for stride scheduling  
+    pub pass: isize,
 }
 
 impl TaskControlBlockInner {
@@ -92,6 +102,25 @@ impl TaskControlBlockInner {
         } else {
             self.fd_table.push(None);
             self.fd_table.len() - 1
+        }
+    }
+
+    pub fn set_priority(&mut self, prio: isize) -> Option<isize> {
+        if prio >= MIN_PRIO {
+            self.priority = prio;
+            self.pass = (BIG_STRIDE / prio).max(1);
+            Some(prio)
+        } else {
+            None
+        }
+    }
+
+    pub fn charge_stride(&mut self) {
+        let next = self.stride.saturating_add(self.pass);
+        if next < 0 {
+            self.stride = 0;
+        } else {
+            self.stride = next;
         }
     }
 }
@@ -135,6 +164,10 @@ impl TaskControlBlock {
                     ],
                     heap_bottom: user_sp,
                     program_brk: user_sp,
+
+                    stride: 0,
+                    priority: crate::config::DEFAULT_PRIO,
+                    pass: BIG_STRIDE / crate::config::DEFAULT_PRIO,
                 })
             },
         };
@@ -216,6 +249,10 @@ impl TaskControlBlock {
                     fd_table: new_fd_table,
                     heap_bottom: parent_inner.heap_bottom,
                     program_brk: parent_inner.program_brk,
+
+                    stride: parent_inner.stride,
+                    priority: parent_inner.priority,
+                    pass: parent_inner.pass,
                 })
             },
         });
