@@ -27,7 +27,36 @@ pub fn sys_yield() -> isize {
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
 pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
     trace!("kernel: sys_get_time");
-    -1
+
+    let us = get_time_us();
+    let tv = TimeVal {
+        sec: us / 1_000_000,
+        usec: us % 1_000_000,
+    };
+
+    let token = current_user_token();
+
+    let tv_bytes = unsafe {
+        core::slice::from_raw_parts(&tv as *const _ as *const u8, mem::size_of::<TimeVal>())
+    };
+
+    let mut bufs = translated_byte_buffer(token, ts as *const u8, tv_bytes.len());
+
+    let mut copied = 0;
+    for buf in bufs.iter_mut() {
+        if copied >= tv_bytes.len() {
+            break;
+        }
+        let n = core::cmp::min(buf.len(), tv_bytes.len() - copied);
+        buf[..n].copy_from_slice(&tv_bytes[copied..copied + n]);
+        copied += n;
+    }
+
+    if copied == tv_bytes.len() {
+        0
+    } else {
+        -1
+    }
 }
 
 /// TODO: Finish sys_trace to pass testcases
