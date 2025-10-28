@@ -1,8 +1,11 @@
 //! Process management syscalls
-use crate::mm::{translated_byte_buffer, PTEFlags, PageTable, VirtAddr};
+use crate::config::PAGE_SIZE;
+use crate::mm::{
+    translated_byte_buffer, MapPermission, PTEFlags, PageTable, VirtAddr, VirtPageNum,
+};
 use crate::task::{
     change_program_brk, current_user_token, exit_current_and_run_next, get_syscall_count,
-    suspend_current_and_run_next,
+    suspend_current_and_run_next, with_current_memory_set_mut,
 };
 use crate::timer::get_time_us;
 use core::mem;
@@ -126,15 +129,119 @@ pub fn sys_trace(trace_request: usize, id: usize, data: usize) -> isize {
 }
 
 // YOUR JOB: Implement mmap.
-pub fn sys_mmap(_start: usize, _len: usize, _port: usize) -> isize {
-    trace!("kernel: sys_mmap NOT IMPLEMENTED YET!");
-    -1
+
+fn prot_to_perm(prot: usize) -> Option<MapPermission> {
+    if prot & !0x7 != 0 {
+        return None;
+    }
+    if (prot & 0x7) == 0 {
+        return None;
+    }
+    // add permissions U R W X
+    let mut perm = MapPermission::U;
+    if (prot & 0x1) != 0 {
+        perm |= MapPermission::R;
+    }
+    if (prot & 0x2) != 0 {
+        perm |= MapPermission::W;
+    }
+    if (prot & 0x4) != 0 {
+        perm |= MapPermission::X;
+    }
+    Some(perm)
+}
+
+fn round_up_len(len: usize) -> usize {
+    // round up len to page size
+    if len == 0 {
+        0
+    } else {
+        ((len + PAGE_SIZE - 1) / PAGE_SIZE) * PAGE_SIZE
+    }
+}
+
+pub fn sys_mmap(start: usize, len: usize, prot: usize) -> isize {
+    trace!(
+        "kernel: sys_mmap start={:#x} len={} prot={:#x}",
+        start,
+        len,
+        prot
+    );
+
+    // parameter check
+    if start % PAGE_SIZE != 0 {
+        return -1;
+    }
+    let len_rounded = round_up_len(len);
+    if len_rounded == 0 {
+        return 0;
+    }
+    let perm = match prot_to_perm(prot) {
+        Some(p) => p,
+        None => return -1,
+    };
+
+    // insert mapped area
+    let ok = with_current_memory_set_mut(|ms| {
+        // calculate start_vpn and end_vpn
+        let start_vpn = VirtAddr::from(start).floor();
+        let end_vpn = VirtAddr::from(start + len_rounded).floor();
+
+        // verify all pages are unmapped
+        for vpn in (start_vpn.0..end_vpn.0).map(VirtPageNum) {
+            if ms.translate(vpn).is_some() {
+                return false;
+            }
+        }
+
+        // insert framed area
+        ms.insert_framed_area(
+            VirtAddr::from(start),
+            VirtAddr::from(start + len_rounded),
+            perm,
+        );
+        true
+    });
+
+    if ok {
+        0
+    } else {
+        -1
+    }
 }
 
 // YOUR JOB: Implement munmap.
-pub fn sys_munmap(_start: usize, _len: usize) -> isize {
-    trace!("kernel: sys_munmap NOT IMPLEMENTED YET!");
-    -1
+pub fn sys_munmap(start: usize, len: usize) -> isize {
+    trace!("kernel: sys_munmap start={:#x} len={}", start, len);
+
+    // parameter check
+    if start % PAGE_SIZE != 0 {
+        return -1;
+    }
+    let len_rounded = round_up_len(len);
+    if len_rounded == 0 {
+        return 0;
+    }
+
+    // check all pages are mapped
+    let token = current_user_token();
+    let mut pt = PageTable::from_token(token);
+    let start_vpn = VirtAddr::from(start).floor();
+    let end_vpn = VirtAddr::from(start + len_rounded).floor();
+
+    // verify all pages are mapped
+    for vpn in (start_vpn.0..end_vpn.0).map(VirtPageNum) {
+        if pt.translate(vpn).is_none() {
+            return -1;
+        }
+    }
+
+    // unmap pages
+    for vpn in (start_vpn.0..end_vpn.0).map(VirtPageNum) {
+        pt.unmap(vpn);
+    }
+
+    0
 }
 /// change data segment size
 pub fn sys_sbrk(size: i32) -> isize {

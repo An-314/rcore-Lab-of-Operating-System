@@ -15,6 +15,7 @@ mod switch;
 mod task;
 
 use crate::loader::{get_app_data, get_num_app};
+use crate::mm::MemorySet;
 use crate::sync::UPSafeCell;
 use crate::trap::TrapContext;
 use alloc::vec::Vec;
@@ -153,6 +154,13 @@ impl TaskManager {
             panic!("All applications completed!");
         }
     }
+
+    /// Provide mutable access to current task's memory set
+    pub fn with_current_memory_set_mut<R>(&self, f: impl FnOnce(&mut MemorySet) -> R) -> R {
+        let mut inner = self.inner.exclusive_access();
+        let cur = inner.current_task;
+        f(&mut inner.tasks[cur].memory_set)
+    }
 }
 
 /// Run the first task in task list.
@@ -196,6 +204,11 @@ pub fn current_user_token() -> usize {
 /// Get the current 'Running' task's trap contexts.
 pub fn current_trap_cx() -> &'static mut TrapContext {
     TASK_MANAGER.get_current_trap_cx()
+}
+
+/// Provide mutable access to current task's memory set
+pub fn with_current_memory_set_mut<R>(f: impl FnOnce(&mut MemorySet) -> R) -> R {
+    TASK_MANAGER.with_current_memory_set_mut(f)
 }
 
 /// Change the current 'Running' task's program break
