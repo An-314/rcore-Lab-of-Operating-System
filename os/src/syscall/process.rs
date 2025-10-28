@@ -189,7 +189,7 @@ pub fn sys_mmap(start: usize, len: usize, prot: usize) -> isize {
 
         // verify all pages are unmapped
         for vpn in (start_vpn.0..end_vpn.0).map(VirtPageNum) {
-            if ms.translate(vpn).is_some() {
+            if ms.is_mapped_vpn(vpn) {
                 return false;
             }
         }
@@ -223,26 +223,24 @@ pub fn sys_munmap(start: usize, len: usize) -> isize {
         return 0;
     }
 
-    // check all pages are mapped
-    let token = current_user_token();
-    let mut pt = PageTable::from_token(token);
-    let start_vpn = VirtAddr::from(start).floor();
-    let end_vpn = VirtAddr::from(start + len_rounded).floor();
-
-    // verify all pages are mapped
-    for vpn in (start_vpn.0..end_vpn.0).map(VirtPageNum) {
-        if pt.translate(vpn).is_none() {
-            return -1;
+    let ok = with_current_memory_set_mut(|ms| {
+        // verify all pages are mapped
+        if !ms.range_mapped(VirtAddr::from(start), VirtAddr::from(start + len_rounded)) {
+            return false;
         }
-    }
 
-    // unmap pages
-    for vpn in (start_vpn.0..end_vpn.0).map(VirtPageNum) {
-        pt.unmap(vpn);
-    }
+        // unmap framed area
+        ms.unmap_framed_area(VirtAddr::from(start), VirtAddr::from(start + len_rounded));
+        true
+    });
 
-    0
+    if ok {
+        0
+    } else {
+        -1
+    }
 }
+
 /// change data segment size
 pub fn sys_sbrk(size: i32) -> isize {
     trace!("kernel: sys_sbrk");
