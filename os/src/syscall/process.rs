@@ -4,6 +4,7 @@ use crate::task::{
     change_program_brk, current_user_token, exit_current_and_run_next, suspend_current_and_run_next,
 };
 use crate::timer::get_time_us;
+use core::mem;
 
 #[repr(C)]
 #[derive(Debug)]
@@ -29,22 +30,23 @@ pub fn sys_yield() -> isize {
 /// YOUR JOB: get time with second and microsecond
 /// HINT: You might reimplement it with virtual memory management.
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
-pub fn sys_get_time(_ts: *mut TimeVal, _tz: usize) -> isize {
+pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     trace!("kernel: sys_get_time");
 
+    // get time in microseconds
     let us = get_time_us();
     let tv = TimeVal {
         sec: us / 1_000_000,
         usec: us % 1_000_000,
     };
 
+    // write TimeVal to user space
     let token = current_user_token();
+    let mut bufs = translated_byte_buffer(token, ts as *const u8, tv_bytes.len());
 
     let tv_bytes = unsafe {
         core::slice::from_raw_parts(&tv as *const _ as *const u8, mem::size_of::<TimeVal>())
     };
-
-    let mut bufs = translated_byte_buffer(token, ts as *const u8, tv_bytes.len());
 
     let mut copied = 0;
     for buf in bufs.iter_mut() {
