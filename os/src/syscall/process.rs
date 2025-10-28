@@ -30,35 +30,33 @@ pub fn sys_yield() -> isize {
 /// YOUR JOB: get time with second and microsecond
 /// HINT: You might reimplement it with virtual memory management.
 /// HINT: What if [`TimeVal`] is splitted by two pages ?
+
+fn copy_to_user(token: usize, dst: *mut u8, src: &[u8]) -> bool {
+    // copy src to dst in user space
+    let mut bufs = translated_byte_buffer(token, dst as *const u8, src.len());
+    let mut copied = 0;
+    for b in bufs.iter_mut() {
+        let n = core::cmp::min(b.len(), src.len() - copied);
+        b[..n].copy_from_slice(&src[copied..copied + n]);
+        copied += n;
+    }
+    copied == src.len()
+}
+
 pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
     trace!("kernel: sys_get_time");
-
     // get time in microseconds
     let us = get_time_us();
     let tv = TimeVal {
         sec: us / 1_000_000,
         usec: us % 1_000_000,
     };
-
-    // write TimeVal to user space
-    let token = current_user_token();
-    let mut bufs = translated_byte_buffer(token, ts as *const u8, tv_bytes.len());
-
     let tv_bytes = unsafe {
         core::slice::from_raw_parts(&tv as *const _ as *const u8, mem::size_of::<TimeVal>())
     };
 
-    let mut copied = 0;
-    for buf in bufs.iter_mut() {
-        if copied >= tv_bytes.len() {
-            break;
-        }
-        let n = core::cmp::min(buf.len(), tv_bytes.len() - copied);
-        buf[..n].copy_from_slice(&tv_bytes[copied..copied + n]);
-        copied += n;
-    }
-
-    if copied == tv_bytes.len() {
+    // write TimeVal to user space
+    if copy_to_user(current_user_token(), ts as *mut u8, tv_bytes) {
         0
     } else {
         -1
