@@ -1,7 +1,8 @@
 //! Process management syscalls
-use crate::mm::translated_byte_buffer;
+use crate::mm::{translated_byte_buffer, PTEFlags, PageTable, VirtAddr};
 use crate::task::{
-    change_program_brk, current_user_token, exit_current_and_run_next, suspend_current_and_run_next,
+    change_program_brk, current_user_token, exit_current_and_run_next, get_syscall_count,
+    suspend_current_and_run_next,
 };
 use crate::timer::get_time_us;
 use core::mem;
@@ -65,9 +66,63 @@ pub fn sys_get_time(ts: *mut TimeVal, _tz: usize) -> isize {
 
 /// TODO: Finish sys_trace to pass testcases
 /// HINT: You might reimplement it with virtual memory management.
-pub fn sys_trace(_trace_request: usize, _id: usize, _data: usize) -> isize {
+pub fn sys_trace(trace_request: usize, id: usize, data: usize) -> isize {
     trace!("kernel: sys_trace");
-    -1
+
+    match trace_request {
+        // read memory at `id` (as *const u8). Return the byte, or -1 on fault.
+        0 => {
+            let token = current_user_token();
+            let va = VirtAddr::from(id);
+            let vpn = va.floor();
+            let page_offset = va.page_offset();
+
+            // translate virtual address to physical address
+            let pt = PageTable::from_token(token);
+            if let Some(pte) = pt.translate(vpn) {
+                let flags = pte.flags();
+                // U and R
+                if flags.contains(PTEFlags::U) && flags.contains(PTEFlags::R) {
+                    let ppn = pte.ppn();
+                    let byte = ppn.get_bytes_array()[page_offset];
+                    byte as isize
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            }
+        }
+
+        // write memory at `id` (as *mut u8). Write low 8 bits of `data`. Return 0, or -1 on fault.
+        1 => {
+            let token = current_user_token();
+            let va = VirtAddr::from(id);
+            let vpn = va.floor();
+            let page_off = va.page_offset();
+
+            // translate virtual address to physical address
+            let pt = PageTable::from_token(token);
+            if let Some(pte) = pt.translate(vpn) {
+                let flags = pte.flags();
+                // U and W
+                if flags.contains(PTEFlags::U) && flags.contains(PTEFlags::W) {
+                    let ppn = pte.ppn();
+                    ppn.get_bytes_array()[page_off] = (data & 0xFF) as u8;
+                    0
+                } else {
+                    -1
+                }
+            } else {
+                -1
+            }
+        }
+
+        // get syscall count for id
+        2 => get_syscall_count(id) as isize,
+
+        _ => -1,
+    }
 }
 
 // YOUR JOB: Implement mmap.

@@ -202,3 +202,23 @@ pub fn current_trap_cx() -> &'static mut TrapContext {
 pub fn change_program_brk(size: i32) -> Option<usize> {
     TASK_MANAGER.change_current_program_brk(size)
 }
+
+/// Record syscall count for current task.
+pub fn record_syscall_count(id: usize) {
+    let mut inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    if id < inner.tasks[current].syscall_count.len() {
+        inner.tasks[current].syscall_count[id] += 1;
+    }
+}
+
+/// Get the syscall count of current task.
+pub fn get_syscall_count(id: usize) -> usize {
+    let inner = TASK_MANAGER.inner.exclusive_access();
+    let current = inner.current_task;
+    if id < inner.tasks[current].syscall_count.len() {
+        inner.tasks[current].syscall_count[id]
+    } else {
+        0
+    }
+}
