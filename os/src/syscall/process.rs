@@ -10,7 +10,7 @@ use crate::{
     },
     task::{
         add_task, current_task, current_user_token, exit_current_and_run_next,
-        suspend_current_and_run_next,
+        suspend_current_and_run_next, TaskControlBlock,
     },
     timer::get_time_us,
 };
@@ -264,19 +264,53 @@ pub fn sys_sbrk(size: i32) -> isize {
 
 /// YOUR JOB: Implement spawn.
 /// HINT: fork + exec =/= spawn
-pub fn sys_spawn(_path: *const u8) -> isize {
-    trace!(
-        "kernel:pid[{}] sys_spawn NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
-    );
-    -1
+pub fn sys_spawn(path: *const u8) -> isize {
+    trace!("kernel:pid[{}] sys_spawn", current_task().unwrap().pid.0);
+
+    // read path from user space
+    let token = crate::task::current_user_token();
+    let path = translated_str(token, path);
+
+    // find app data by name
+    let Some(data) = get_app_data_by_name(path.as_str()) else {
+        return -1;
+    };
+
+    // create new task control block
+    let child = Arc::new(TaskControlBlock::new(data));
+    let new_pid = child.getpid();
+
+    // set parent-child relationship
+    {
+        let parent = current_task().unwrap();
+        {
+            child.inner_exclusive_access().parent = Some(Arc::downgrade(&parent));
+        }
+        parent.inner_exclusive_access().children.push(child.clone());
+    }
+
+    // add task to scheduler
+    add_task(child);
+
+    new_pid as isize
 }
 
 // YOUR JOB: Set task priority.
-pub fn sys_set_priority(_prio: isize) -> isize {
+pub fn sys_set_priority(prio: isize) -> isize {
     trace!(
-        "kernel:pid[{}] sys_set_priority NOT IMPLEMENTED",
-        current_task().unwrap().pid.0
+        "kernel:pid[{}] sys_set_priority prio={}",
+        current_task().unwrap().pid.0,
+        prio
     );
-    -1
+    // parameter check
+    if prio < crate::config::MIN_PRIO {
+        return -1;
+    }
+    let task = current_task().unwrap();
+    let mut inner = task.inner_exclusive_access();
+    // set priority
+    match inner.set_priority(prio) {
+        Some(p) => p,
+        None => -1,
+    }
 }

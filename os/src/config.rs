@@ -21,3 +21,10 @@ pub const TRAP_CONTEXT_BASE: usize = TRAMPOLINE - PAGE_SIZE;
 pub const CLOCK_FREQ: usize = 12500000;
 /// the physical memory end
 pub const MEMORY_END: usize = 0x88000000;
+
+/// a big stride for stride scheduling
+pub const BIG_STRIDE: isize = 1 << 20; // 1,048,576
+/// default priority for a task
+pub const DEFAULT_PRIO: isize = 16;
+/// minimum priority for a task
+pub const MIN_PRIO: isize = 2;
