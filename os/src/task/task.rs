@@ -1,7 +1,7 @@
 //! Types related to task management & Functions for completely changing TCB
 use super::TaskContext;
 use super::{kstack_alloc, pid_alloc, KernelStack, PidHandle};
-use crate::config::{BIG_STRIDE, TRAP_CONTEXT_BASE};
+use crate::config::{BIG_STRIDE, MIN_PRIO, TRAP_CONTEXT_BASE};
 use crate::mm::{MemorySet, PhysPageNum, VirtAddr, KERNEL_SPACE};
 use crate::sync::UPSafeCell;
 use crate::trap::{trap_handler, TrapContext};
@@ -97,7 +97,6 @@ impl TaskControlBlockInner {
     }
 
     pub fn set_priority(&mut self, prio: isize) -> Option<isize> {
-        use crate::config::{BIG_STRIDE, MIN_PRIO};
         if prio >= MIN_PRIO {
             self.priority = prio;
             self.pass = (BIG_STRIDE / prio).max(1);
