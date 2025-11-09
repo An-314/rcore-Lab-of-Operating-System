@@ -209,8 +209,8 @@ pub fn sys_mmap(start: usize, len: usize, prot: usize) -> isize {
     // check whether the area is already mapped
     let start_vpn = VirtAddr::from(start).floor();
     let end_vpn = VirtAddr::from(start + len_rounded).floor();
-    for vpn_raw in start_vpn.0..end_vpn.0 {
-        if ms.translate(VirtPageNum(vpn_raw)).is_some() {
+    for vpn in (start_vpn.0..end_vpn.0).map(VirtPageNum) {
+        if ms.is_mapped_vpn(vpn) {
             return -1;
         }
     }
@@ -243,16 +243,12 @@ pub fn sys_munmap(start: usize, len: usize) -> isize {
     let ms = &mut inner.memory_set;
 
     // check whether the area is mapped
-    let start_vpn = VirtAddr::from(start).floor();
-    let end_vpn = VirtAddr::from(start + len_rounded).floor();
-    for vpn_raw in start_vpn.0..end_vpn.0 {
-        if ms.translate(VirtPageNum(vpn_raw)).is_none() {
-            return -1;
-        }
+    if !ms.range_mapped(VirtAddr::from(start), VirtAddr::from(start + len_rounded)) {
+        return -1;
     }
 
     // remove area
-    ms.remove_area_with_start_vpn(start_vpn);
+    ms.unmap_framed_area(VirtAddr::from(start), VirtAddr::from(start + len_rounded));
     0
 }
 
