@@ -272,12 +272,16 @@ pub fn sys_spawn(path: *const u8) -> isize {
     let path = translated_str(token, path);
 
     // find app data by name
-    let Some(data) = get_app_data_by_name(path.as_str()) else {
-        return -1;
+    let app_inode = match open_file(path.as_str(), OpenFlags::RDONLY) {
+        Some(inode) => inode,
+        None => {
+            return -1;
+        }
     };
+    let data = app_inode.read_all();
 
     // create new task control block
-    let child = Arc::new(TaskControlBlock::new(data));
+    let child = Arc::new(TaskControlBlock::new(data.as_slice()));
     let new_pid = child.getpid();
 
     // set parent-child relationship
