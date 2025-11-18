@@ -237,30 +237,43 @@ impl Inode {
     /// Unlink a name under current inode
     pub fn unlinkat(&self, name: &str) -> i32 {
         let mut fs = self.fs.lock();
-        // 1. delete the dirent by shifting the following dirents forward
-        let inode_id_opt = self.modify_disk_inode(|dir_inode| {
+        // 1. find the dirent index and inode id by name
+        let (idx_opt, inode_id_opt, file_count) = self.read_disk_inode(|dir_inode| {
             assert!(dir_inode.is_dir());
             let file_count = (dir_inode.size as usize) / DIRENT_SZ;
             let mut dirent = DirEntry::empty();
+            let mut idx = None;
+            let mut inode_id = None;
             for i in 0..file_count {
-                let offset = i * DIRENT_SZ;
-                dir_inode.read_at(offset, dirent.as_bytes_mut(), &self.block_device);
+                dir_inode.read_at(i * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device);
                 if dirent.name() == name {
-                    let inode_id = dirent.inode_id();
-                    let empty = DirEntry::empty();
-                    dir_inode.write_at(offset, empty.as_bytes(), &self.block_device);
-                    return Some(inode_id);
+                    idx = Some(i);
+                    inode_id = Some(dirent.inode_id());
+                    break;
                 }
             }
-            None
+            (idx, inode_id, file_count)
         });
-        let inode_id = match inode_id_opt {
-            Some(id) => id,
+        let idx = match idx_opt {
+            Some(i) => i,
             None => {
                 return -1;
             }
         };
-        // 2. inode nlink - 1, if nlink == 0, clear inode data and dealloc inode
+        let inode_id = inode_id_opt.unwrap();
+        // 2. shift directory entries to remove the dirent
+        self.modify_disk_inode(|dir_inode| {
+            let mut dirent = DirEntry::empty();
+            // shift entries
+            for i in (idx + 1)..file_count {
+                dir_inode.read_at(i * DIRENT_SZ, dirent.as_bytes_mut(), &self.block_device);
+                dir_inode.write_at((i - 1) * DIRENT_SZ, dirent.as_bytes(), &self.block_device);
+            }
+            // update size
+            dir_inode.size = ((file_count - 1) * DIRENT_SZ) as u32;
+        });
+
+        // 3. if necessary, clear data blocks and deallocate inode
         let (inode_block_id, inode_offset) = fs.get_disk_inode_pos(inode_id);
         let mut dealloc_data_blocks: Vec<u32> = Vec::new();
         let mut need_free_inode = false;
@@ -271,7 +284,7 @@ impl Inode {
                     disk_inode.nlink -= 1;
                 }
                 if disk_inode.nlink == 0 {
-                    // nlink reaches 0, clear inode data and mark for deallocation
+                    // nlink == 0 , clear size and deallocate inode
                     let size = disk_inode.size;
                     dealloc_data_blocks = disk_inode.clear_size(&self.block_device);
                     assert_eq!(
@@ -282,13 +295,12 @@ impl Inode {
                 }
             });
         if need_free_inode {
-            // dealloc data blocks
             for blk in dealloc_data_blocks.into_iter() {
                 fs.dealloc_data(blk);
             }
-            // dealloc inode
-            fs.inode_bitmap.dealloc(&fs.block_device, inode_id as usize);
+            fs.dealloc_inode(inode_id);
         }
+
         block_cache_sync_all();
         0
     }
