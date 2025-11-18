@@ -6,12 +6,13 @@
 //! need to wrap `OSInodeInner` into `UPSafeCell`
 use super::File;
 use crate::drivers::BLOCK_DEVICE;
+use crate::fs::{Stat, StatMode};
 use crate::mm::UserBuffer;
 use crate::sync::UPSafeCell;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use bitflags::*;
-use easy_fs::{EasyFileSystem, Inode};
+use easy_fs::{DiskInodeType, EasyFileSystem, Inode};
 use lazy_static::*;
 
 /// inode in memory
@@ -156,4 +157,26 @@ impl File for OSInode {
         }
         total_write_size
     }
+
+    fn get_stat(&self, stat: &mut Stat) -> isize {
+        let inner = self.inner.exclusive_access();
+        let (ino, ty, nlink) = inner.inode.metadata();
+        stat.dev = 0;
+        stat.ino = ino;
+        stat.nlink = nlink;
+        stat.mode = match ty {
+            DiskInodeType::Directory => StatMode::DIR,
+            DiskInodeType::File => StatMode::FILE,
+        };
+        0
+    }
+}
+
+/// create a link from old to new in the root directory
+pub fn link_file(old: &str, new: &str) -> i32 {
+    ROOT_INODE.linkat(old, new)
+}
+/// unlink a file by name in the root directory
+pub fn unlink_file(name: &str) -> i32 {
+    ROOT_INODE.unlinkat(name)
 }
