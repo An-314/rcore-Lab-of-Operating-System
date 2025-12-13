@@ -196,33 +196,20 @@ pub fn sys_semaphore_create(res_count: usize) -> isize {
             .tid
     );
     let process = current_process();
-    let mut process_inner = process.inner_exclusive_access();
-    let id = if let Some(id) = process_inner
-        .semaphore_list
-        .iter()
-        .enumerate()
-        .find(|(_, item)| item.is_none())
-        .map(|(id, _)| id)
-    {
-        process_inner.semaphore_list[id] = Some(Arc::new(Semaphore::new(res_count)));
+    let mut pi = process.inner_exclusive_access();
+    let sem = Arc::new(Semaphore::new(res_count));
+    let id = if let Some(id) = pi.semaphore_list.iter().position(|s| s.is_none()) {
+        pi.semaphore_list[id] = Some(sem);
         id
     } else {
-        process_inner
-            .semaphore_list
-            .push(Some(Arc::new(Semaphore::new(res_count))));
-        process_inner.semaphore_list.len() - 1
+        pi.semaphore_list.push(Some(sem));
+        pi.semaphore_list.len() - 1
     };
-    while process_inner.sem_total.len() <= id {
-        process_inner.sem_total.push(0);
-        process_inner.sem_wait_queue.push(VecDeque::new());
-        for row in process_inner.sem_allocation.iter_mut() {
-            row.push(0);
+    let m = pi.semaphore_list.len();
+    for row in pi.sem_allocation.iter_mut() {
+        if row.len() < m {
+            row.resize(m, 0);
         }
-    }
-    process_inner.sem_total[id] = res_count;
-    process_inner.sem_wait_queue[id].clear();
-    for row in process_inner.sem_allocation.iter_mut() {
-        row[id] = 0;
     }
     id as isize
 }
@@ -246,33 +233,16 @@ pub fn sys_semaphore_up(sem_id: usize) -> isize {
         if sem_id >= pi.semaphore_list.len() || pi.semaphore_list[sem_id].is_none() {
             return -1;
         }
-        let sem_len = pi.sem_total.len();
-        while pi.sem_allocation.len() <= tid {
-            pi.sem_allocation.push(vec![0; sem_len]);
+        let m = pi.semaphore_list.len();
+        if pi.sem_allocation.len() <= tid {
+            pi.sem_allocation.resize_with(tid + 1, || vec![0; m]);
         }
-        if pi.sem_allocation[tid].len() < sem_len {
-            pi.sem_allocation[tid].resize(sem_len, 0);
+        if pi.sem_allocation[tid].len() < m {
+            pi.sem_allocation[tid].resize(m, 0);
         }
-
         if pi.sem_allocation[tid][sem_id] > 0 {
             pi.sem_allocation[tid][sem_id] -= 1;
         }
-        if sem_id < pi.sem_wait_queue.len() {
-            if let Some(wtid) = pi.sem_wait_queue[sem_id].pop_front() {
-                if wtid < pi.sem_waiting.len() {
-                    pi.sem_waiting[wtid] = None;
-                }
-                let sem_len = pi.sem_total.len();
-                while pi.sem_allocation.len() <= wtid {
-                    pi.sem_allocation.push(vec![0; sem_len]);
-                }
-                if pi.sem_allocation[wtid].len() < sem_len {
-                    pi.sem_allocation[wtid].resize(sem_len, 0);
-                }
-                pi.sem_allocation[wtid][sem_id] += 1;
-            }
-        }
-
         Arc::clone(pi.semaphore_list[sem_id].as_ref().unwrap())
     };
     sem.up();
@@ -294,52 +264,76 @@ pub fn sys_semaphore_down(sem_id: usize) -> isize {
     let tid = current_tid();
     let process = current_process();
     let sem = {
-        let mut pi = process.inner_exclusive_access();
+        let pi = process.inner_exclusive_access();
         if sem_id >= pi.semaphore_list.len() || pi.semaphore_list[sem_id].is_none() {
             return -1;
         }
-        while pi.sem_waiting.len() <= tid {
-            pi.sem_waiting.push(None);
-        }
-        let sem_len = pi.sem_total.len();
+        Arc::clone(pi.semaphore_list[sem_id].as_ref().unwrap())
+    };
+    let will_block = {
+        let inner = sem.inner.exclusive_access();
+        inner.count <= 0
+    };
+    if will_block {
+        let mut pi = process.inner_exclusive_access();
+        let m = pi.semaphore_list.len();
         if pi.sem_allocation.len() <= tid {
-            pi.sem_allocation.resize_with(tid + 1, || vec![0; sem_len]);
+            pi.sem_allocation.resize_with(tid + 1, || vec![0; m]);
         }
-        if pi.sem_allocation[tid].len() < sem_len {
-            pi.sem_allocation[tid].resize(sem_len, 0);
+        if pi.sem_allocation[tid].len() < m {
+            pi.sem_allocation[tid].resize(m, 0);
         }
-        let sem = Arc::clone(pi.semaphore_list[sem_id].as_ref().unwrap());
-        let avail = sem_available(&pi, sem_id);
-        if avail > 0 {
-            pi.sem_allocation[tid][sem_id] += 1;
-        } else {
-            pi.sem_waiting[tid] = Some(sem_id);
-            if sem_id >= pi.sem_wait_queue.len() {
-                while pi.sem_total.len() <= sem_id {
-                    pi.sem_total.push(0);
-                    pi.sem_wait_queue.push(VecDeque::new());
-                    for row in pi.sem_allocation.iter_mut() {
-                        row.push(0);
-                    }
+        if pi.sem_waiting.len() <= tid {
+            pi.sem_waiting.resize(tid + 1, None);
+        }
+        pi.sem_waiting[tid] = Some(sem_id);
+        if pi.deadlock_detect_enabled {
+            let mut avail = vec![0usize; m];
+            for i in 0..m {
+                if let Some(s) = pi.semaphore_list[i].as_ref() {
+                    let inner = s.inner.exclusive_access();
+                    avail[i] = if inner.count > 0 {
+                        inner.count as usize
+                    } else {
+                        0
+                    };
                 }
             }
-            pi.sem_wait_queue[sem_id].push_back(tid);
-
-            if pi.deadlock_detect_enabled && !sem_is_safe(&pi) {
-                // rollback
+            if !sem_is_safe(&pi, &avail) {
                 pi.sem_waiting[tid] = None;
-                let _ = pi.sem_wait_queue[sem_id].pop_back();
                 return EDEAD;
             }
         }
-        sem
-    };
-    sem.down();
-    let mut pi = process.inner_exclusive_access();
-    if tid < pi.sem_waiting.len() {
+        drop(pi);
+        sem.down();
+        let mut pi = process.inner_exclusive_access();
+        let m = pi.semaphore_list.len();
+        if pi.sem_allocation.len() <= tid {
+            pi.sem_allocation.resize_with(tid + 1, || vec![0; m]);
+        }
+        if pi.sem_allocation[tid].len() < m {
+            pi.sem_allocation[tid].resize(m, 0);
+        }
+        if pi.sem_waiting.len() <= tid {
+            pi.sem_waiting.resize(tid + 1, None);
+        }
         pi.sem_waiting[tid] = None;
+        pi.sem_allocation[tid][sem_id] += 1;
+        0
+    } else {
+        sem.down();
+        let mut pi = process.inner_exclusive_access();
+
+        let m = pi.semaphore_list.len();
+        if pi.sem_allocation.len() <= tid {
+            pi.sem_allocation.resize_with(tid + 1, || vec![0; m]);
+        }
+        if pi.sem_allocation[tid].len() < m {
+            pi.sem_allocation[tid].resize(m, 0);
+        }
+        pi.sem_allocation[tid][sem_id] += 1;
+        0
     }
-    0
 }
 /// condvar create syscall
 pub fn sys_condvar_create() -> isize {
@@ -461,15 +455,10 @@ fn mutex_is_safe(pi: &ProcessControlBlockInner) -> bool {
     true
 }
 
-fn sem_is_safe(pi: &ProcessControlBlockInner) -> bool {
-    let m = pi.sem_total.len();
+fn sem_is_safe(pi: &ProcessControlBlockInner, avail: &[usize]) -> bool {
+    let m = avail.len();
     let n = pi.tasks.len();
-    let mut work = pi.sem_total.clone();
-    for row in pi.sem_allocation.iter() {
-        for j in 0..m {
-            work[j] = work[j].saturating_sub(*row.get(j).unwrap_or(&0));
-        }
-    }
+    let mut work = avail.to_vec();
     let mut finish = vec![true; n];
     for i in 0..n {
         if pi.tasks[i].is_some() {
@@ -485,7 +474,7 @@ fn sem_is_safe(pi: &ProcessControlBlockInner) -> bool {
             let need = pi.sem_waiting.get(i).copied().flatten();
             let can_run = match need {
                 None => true,
-                Some(sid) => work.get(sid).copied().unwrap_or(0) >= 1,
+                Some(sid) => sid < m && work[sid] >= 1,
             };
             if can_run {
                 if let Some(row) = pi.sem_allocation.get(i) {
@@ -507,15 +496,6 @@ fn sem_is_safe(pi: &ProcessControlBlockInner) -> bool {
         }
     }
     true
-}
-
-fn sem_available(pi: &ProcessControlBlockInner, sem_id: usize) -> usize {
-    let total = *pi.sem_total.get(sem_id).unwrap_or(&0);
-    let mut used = 0usize;
-    for row in pi.sem_allocation.iter() {
-        used += *row.get(sem_id).unwrap_or(&0);
-    }
-    total.saturating_sub(used)
 }
 
 /// YOUR JOB: Implement deadlock detection, but might not all in this syscall

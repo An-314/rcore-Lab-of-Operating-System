@@ -52,4 +52,25 @@ impl Semaphore {
             block_current_and_run_next();
         }
     }
+
+    /// get available resource count
+    pub fn available(&self) -> usize {
+        let inner = self.inner.exclusive_access();
+        if inner.count > 0 {
+            inner.count as usize
+        } else {
+            0
+        }
+    }
+
+    /// atomic non-blocking down
+    pub fn try_down(&self) -> bool {
+        let mut inner = self.inner.exclusive_access();
+        if inner.count > 0 {
+            inner.count -= 1;
+            true
+        } else {
+            false
+        }
+    }
 }
