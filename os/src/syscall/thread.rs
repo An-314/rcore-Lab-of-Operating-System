@@ -4,6 +4,7 @@ use crate::{
     trap::{trap_handler, TrapContext},
 };
 use alloc::sync::Arc;
+use alloc::vec;
 /// thread create syscall
 pub fn sys_thread_create(entry: usize, arg: usize) -> isize {
     trace!(
@@ -41,6 +42,24 @@ pub fn sys_thread_create(entry: usize, arg: usize) -> isize {
         tasks.push(None);
     }
     tasks[new_task_tid] = Some(Arc::clone(&new_task));
+    // extend deadlock bookkeeping for new tid
+    let sem_len = process_inner.sem_total.len();
+    let tid = new_task_tid;
+    if process_inner.mutex_waiting.len() <= tid {
+        process_inner.mutex_waiting.resize(tid + 1, None);
+    }
+    if process_inner.sem_waiting.len() <= tid {
+        process_inner.sem_waiting.resize(tid + 1, None);
+    }
+    if process_inner.sem_allocation.len() <= tid {
+        process_inner
+            .sem_allocation
+            .resize_with(tid + 1, || vec![0; sem_len]);
+    }
+    if process_inner.sem_allocation[tid].len() < sem_len {
+        process_inner.sem_allocation[tid].resize(sem_len, 0);
+    }
+
     let new_task_trap_cx = new_task_inner.get_trap_cx();
     *new_task_trap_cx = TrapContext::app_init_context(
         entry,
@@ -110,6 +129,17 @@ pub fn sys_waittid(tid: usize) -> i32 {
         return -1;
     }
     if let Some(exit_code) = exit_code {
+        if tid < process_inner.mutex_waiting.len() {
+            process_inner.mutex_waiting[tid] = None;
+        }
+        if tid < process_inner.sem_waiting.len() {
+            process_inner.sem_waiting[tid] = None;
+        }
+        if tid < process_inner.sem_allocation.len() {
+            for v in process_inner.sem_allocation[tid].iter_mut() {
+                *v = 0;
+            }
+        }
         // dealloc the exited thread
         process_inner.tasks[tid] = None;
         exit_code

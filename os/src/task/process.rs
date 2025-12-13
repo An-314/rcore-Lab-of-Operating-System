@@ -9,6 +9,7 @@ use crate::fs::{File, Stdin, Stdout};
 use crate::mm::{translated_refmut, MemorySet, KERNEL_SPACE};
 use crate::sync::{Condvar, Mutex, Semaphore, UPSafeCell};
 use crate::trap::{trap_handler, TrapContext};
+use alloc::collections::VecDeque;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec;
@@ -49,6 +50,27 @@ pub struct ProcessControlBlockInner {
     pub semaphore_list: Vec<Option<Arc<Semaphore>>>,
     /// condvar list
     pub condvar_list: Vec<Option<Arc<Condvar>>>,
+
+    /// ===== deadlock detection (per-process) =====
+    pub deadlock_detect_enabled: bool,
+    /// mutex bookkeeping
+    /// // mutex_id -> owner tid
+    pub mutex_owner: Vec<Option<usize>>,
+    /// mutex_id -> is blocking mutex?
+    pub mutex_is_blocking: Vec<bool>,
+    /// mutex_id -> waiting tids (only for blocking)
+    pub mutex_wait_queue: Vec<VecDeque<usize>>,
+    /// tid -> waiting mutex_id
+    pub mutex_waiting: Vec<Option<usize>>,
+    /// semaphore bookkeeping
+    /// sem_id -> total units
+    pub sem_total: Vec<usize>,
+    /// tid -> [sem_id] -> units held
+    pub sem_allocation: Vec<Vec<usize>>,
+    /// sem_id -> waiting tids
+    pub sem_wait_queue: Vec<VecDeque<usize>>,
+    /// tid -> waiting sem_id
+    pub sem_waiting: Vec<Option<usize>>,
 }
 
 impl ProcessControlBlockInner {
@@ -119,6 +141,16 @@ impl ProcessControlBlock {
                     mutex_list: Vec::new(),
                     semaphore_list: Vec::new(),
                     condvar_list: Vec::new(),
+
+                    deadlock_detect_enabled: false,
+                    mutex_owner: Vec::new(),
+                    mutex_is_blocking: Vec::new(),
+                    mutex_wait_queue: Vec::new(),
+                    mutex_waiting: vec![None],
+                    sem_total: Vec::new(),
+                    sem_allocation: vec![Vec::new()],
+                    sem_wait_queue: Vec::new(),
+                    sem_waiting: vec![None],
                 })
             },
         });
@@ -245,6 +277,16 @@ impl ProcessControlBlock {
                     mutex_list: Vec::new(),
                     semaphore_list: Vec::new(),
                     condvar_list: Vec::new(),
+
+                    deadlock_detect_enabled: false,
+                    mutex_owner: Vec::new(),
+                    mutex_is_blocking: Vec::new(),
+                    mutex_wait_queue: Vec::new(),
+                    mutex_waiting: vec![None],
+                    sem_total: Vec::new(),
+                    sem_allocation: vec![Vec::new()],
+                    sem_wait_queue: Vec::new(),
+                    sem_waiting: vec![None],
                 })
             },
         });
